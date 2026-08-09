@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { HandPosition } from '@/types';
+import type { HandPoint } from '@/types';
 import type {
   HandsConstructor,
   HandsInstance,
@@ -20,20 +20,21 @@ export interface UseHandDetectionOptions {
 }
 
 export interface UseHandDetectionResult {
-  /** Pixel {x, y} of the index-finger tip (landmark 8), mirror-corrected
-   * for hit-testing against on-screen bubble positions, or null when no
-   * hand is currently detected. */
-  handPos: HandPosition;
+  /** Pixel {x, y} of each detected hand's index-finger tip (landmark 8),
+   * mirror-corrected for hit-testing against on-screen bubble positions.
+   * 0 to 2 entries — MediaPipe tracks up to 2 hands. */
+  handPositions: HandPoint[];
   /** True once MediaPipe Hands has initialized and the detection loop is running. */
   ready: boolean;
-  /** Full 21-point landmark list for the primary detected hand (normalized
-   * 0..1, NOT mirrored), or null. Intended for optional skeleton drawing. */
-  landmarks: NormalizedLandmark[] | null;
+  /** Full 21-point landmark list per detected hand (normalized 0..1, NOT
+   * mirrored), 0 to 2 entries. Intended for optional skeleton drawing. */
+  landmarksList: NormalizedLandmark[][];
 }
 
 const HANDS_CDN_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/';
 const INDEX_FINGER_TIP = 8;
 const HANDS_POLL_INTERVAL_MS = 100;
+const MAX_NUM_HANDS = 2;
 
 /**
  * Reads the MediaPipe `Hands` constructor injected onto `window` by the CDN
@@ -48,7 +49,8 @@ function getHandsConstructor(): HandsConstructor | null {
 
 /**
  * Drives MediaPipe Hands off an existing <video> element (owned by
- * Camera.tsx) and returns the live pixel position of the index-finger tip.
+ * Camera.tsx) and returns the live pixel positions of up to 2 hands'
+ * index-finger tips.
  *
  * Frames are pumped via a manual requestAnimationFrame loop calling
  * `hands.send({ image: video })` directly on the existing video element —
@@ -59,9 +61,9 @@ function getHandsConstructor(): HandsConstructor | null {
 export function useHandDetection(opts: UseHandDetectionOptions): UseHandDetectionResult {
   const { video, screenW, screenH, enabled = true } = opts;
 
-  const [handPos, setHandPos] = useState<HandPosition>(null);
+  const [handPositions, setHandPositions] = useState<HandPoint[]>([]);
   const [ready, setReady] = useState(false);
-  const [landmarks, setLandmarks] = useState<NormalizedLandmark[] | null>(null);
+  const [landmarksList, setLandmarksList] = useState<NormalizedLandmark[][]>([]);
 
   // Keep the latest screen size readable inside the onResults closure
   // without forcing a full Hands re-initialization on every window resize.
@@ -73,8 +75,8 @@ export function useHandDetection(opts: UseHandDetectionOptions): UseHandDetectio
   useEffect(() => {
     if (!video || !enabled) {
       setReady(false);
-      setHandPos(null);
-      setLandmarks(null);
+      setHandPositions([]);
+      setLandmarksList([]);
       return;
     }
 
@@ -93,22 +95,20 @@ export function useHandDetection(opts: UseHandDetectionOptions): UseHandDetectio
     function onResults(results: HandsResults): void {
       if (cancelled) return;
 
-      const hand = results.multiHandLandmarks?.[0] ?? null;
-      const tip = hand?.[INDEX_FINGER_TIP] ?? null;
+      const hands = results.multiHandLandmarks ?? [];
+      const { screenW: w, screenH: h } = screenSizeRef.current;
 
-      if (hand && tip) {
-        const { screenW: w, screenH: h } = screenSizeRef.current;
-        // Mirror flip: video/canvas are CSS-mirrored (-scale-x-100), so
-        // normalized x must be flipped to line up with on-screen elements.
-        setHandPos({
-          x: (1 - tip.x) * w,
-          y: tip.y * h,
-        });
-        setLandmarks(hand);
-      } else {
-        setHandPos(null);
-        setLandmarks(null);
+      // Mirror flip: video/canvas are CSS-mirrored (-scale-x-100), so
+      // normalized x must be flipped to line up with on-screen elements.
+      const points: HandPoint[] = [];
+      for (const hand of hands) {
+        const tip = hand[INDEX_FINGER_TIP];
+        if (!tip) continue;
+        points.push({ x: (1 - tip.x) * w, y: tip.y * h });
       }
+
+      setHandPositions(points);
+      setLandmarksList(hands.length > 0 ? hands : []);
     }
 
     function frameLoop(): void {
@@ -132,7 +132,7 @@ export function useHandDetection(opts: UseHandDetectionOptions): UseHandDetectio
         locateFile: (file) => `${HANDS_CDN_BASE}${file}`,
       });
       hands.setOptions({
-        maxNumHands: 1,
+        maxNumHands: MAX_NUM_HANDS,
         modelComplexity: 1,
         minDetectionConfidence: 0.5,
         minTrackingConfidence: 0.5,
@@ -165,10 +165,10 @@ export function useHandDetection(opts: UseHandDetectionOptions): UseHandDetectio
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       handsInstance?.close();
       setReady(false);
-      setHandPos(null);
-      setLandmarks(null);
+      setHandPositions([]);
+      setLandmarksList([]);
     };
   }, [video, enabled]);
 
-  return { handPos, ready, landmarks };
+  return { handPositions, ready, landmarksList };
 }
